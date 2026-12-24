@@ -1,217 +1,291 @@
 /*
- * 设置页。
+ * 设置页（声明式）。
  *
  * 所有面向用户的字符串都取自 this.plugin.uiStrings()（见 i18n.ts），
- * 这个文件里不写死任何一种语言。切语言时整页 display() 重画即可。
+ * 这个文件里不写死任何一种语言。切语言后调用 this.update() 整页重画。
+ *
+ * 为什么用 getSettingDefinitions()（Obsidian 1.13+ 的声明式设置 API）：
+ *   - 设置项会进 Obsidian 设置搜索（旧 display() 在 1.13+ 搜不到）；
+ *   - display() 已标记 @deprecated，社区审核会报 Warning。
+ * 每一行仍用 render 回调构建原来的 Setting 组合：控件的交互（文件模糊筛选、
+ * 图标点选器、即时生效）与旧版逐项一致，name/desc 供搜索索引。
+ * ⚠ minAppVersion 因此提到 1.13.0（旧版没有声明式 API）。
  */
-import { PluginSettingTab, Setting, Notice, setIcon, debounce } from 'obsidian';
+import { PluginSettingTab, Notice, setIcon, debounce, type App, type SettingDefinitionItem } from 'obsidian';
 import { DEFAULT_SETTINGS } from './constants';
 import { attachFileSuggest } from './file-suggest';
 import { IconPickerModal, iconDisplayName } from './icon-picker';
-
-/** obsidian.d.ts 的 PluginSettingTab 没声明 plugin（构造函数收下但类型里没有），
-  * 用 interface 合并补上，类体保持原样搬运。
-  * ⚠ interface 必须和 class 一样是 exported，否则合并报 TS2395 */
-export interface NavDockSettingTab {
-	plugin: any;
-}
+import type { NavDockHost } from './types';
 
 export class NavDockSettingTab extends PluginSettingTab {
-	constructor(app, plugin) {
+	plugin: NavDockHost;
+
+	constructor(app: App, plugin: NavDockHost) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
 
-	display() {
-		const { containerEl } = this;
-		containerEl.empty();
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		const plugin = this.plugin;
+		const app = this.app;
+		const S = plugin.uiStrings();
 
-		const S = this.plugin.uiStrings();
+		return [
+			// ---------- 界面语言（放第一项：切换后整页按新语言重画） ----------
+			{
+				name: S.setLanguage,
+				desc: S.setLanguageDesc,
+				render: (setting) => {
+					setting.setName(S.setLanguage).setDesc(S.setLanguageDesc).addDropdown((dd) =>
+						dd
+							.addOption('auto', S.langAuto)
+							.addOption('zh', S.langZh)
+							.addOption('en', S.langEn)
+							.setValue(plugin.settings.language || 'auto')
+							.onChange(async (value) => {
+								await plugin.setLanguage(value);
+								this.update();   // 用新语言重画整页
+							})
+					);
+				},
+			},
 
-		// ---------- 界面语言（放第一项：切换后整页按新语言重画） ----------
-		new Setting(containerEl)
-			.setName(S.setLanguage)
-			.setDesc(S.setLanguageDesc)
-			.addDropdown((dd) =>
-				dd
-					.addOption('auto', S.langAuto)
-					.addOption('zh', S.langZh)
-					.addOption('en', S.langEn)
-					.setValue(this.plugin.settings.language || 'auto')
-					.onChange(async (value) => {
-						await this.plugin.setLanguage(value);
-						this.display();   // 用新语言重画整页
-					})
-			);
+			// ---------- 导航文档（输入即筛选） ----------
+			{
+				name: S.setNote,
+				desc: S.setNoteDesc,
+				render: (setting) => {
+					setting.setName(S.setNote).setDesc(S.setNoteDesc);
+					setting
+						.addText((text) => {
+							text
+								.setPlaceholder(S.setNotePlaceholder)
+								.setValue(plugin.settings.notePath);
 
-		new Setting(containerEl)
-			.setName(S.setNote)
-			.setDesc(S.setNoteDesc)
-			.addText((text) => {
-				text
-					.setPlaceholder(S.setNotePlaceholder)
-					.setValue(this.plugin.settings.notePath);
+							attachFileSuggest(app, text.inputEl, async (file) => {
+								plugin.settings.notePath = file.path;
+								text.setValue(file.path);
+								await plugin.saveSettings();
+							});
 
-				attachFileSuggest(this.app, text.inputEl, async (file) => {
-					this.plugin.settings.notePath = file.path;
-					text.setValue(file.path);
-					await this.plugin.saveSettings();
-				});
+							// 手输时不要每个字符都写盘
+							const saveSoon =
+								typeof debounce === 'function'
+									? debounce(() => { void plugin.saveSettings(); }, 400)
+									: () => { void plugin.saveSettings(); };
+							text.onChange((value) => {
+								plugin.settings.notePath = value;
+								saveSoon();
+							});
+						})
+						.addButton((btn) =>
+							btn.setButtonText(S.btnUseCurrent).onClick(async () => {
+								const file = app.workspace.getActiveFile();
+								if (!file) {
+									new Notice(S.noticeNoActiveFile);
+									return;
+								}
+								plugin.settings.notePath = file.path;
+								await plugin.saveSettings();
+								this.update();
+							})
+						);
+				},
+			},
 
-				// 手输时不要每个字符都写盘
-				const saveSoon =
-					typeof debounce === 'function'
-						? debounce(() => this.plugin.saveSettings(), 400)
-						: () => this.plugin.saveSettings();
-				text.onChange((value) => {
-					this.plugin.settings.notePath = value;
-					saveSoon();
-				});
-			})
-			.addButton((btn) =>
-				btn.setButtonText(S.btnUseCurrent).onClick(async () => {
-					const file = this.app.workspace.getActiveFile();
-					if (!file) {
-						new Notice(S.noticeNoActiveFile);
-						return;
-					}
-					this.plugin.settings.notePath = file.path;
-					await this.plugin.saveSettings();
-					this.display();
-				})
-			);
+			// ---------- 打开方式 ----------
+			{
+				name: S.setTrigger,
+				desc: S.setTriggerDesc,
+				render: (setting) => {
+					setting.setName(S.setTrigger).setDesc(S.setTriggerDesc).addDropdown((dd) =>
+						dd
+							.addOption('hover', S.optHover)
+							.addOption('click', S.optClick)
+							.setValue(plugin.settings.trigger)
+							.onChange(async (value) => {
+								await plugin.setTrigger(value === 'click' ? 'click' : 'hover');
+							})
+					);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setTrigger)
-			.setDesc(S.setTriggerDesc)
-			.addDropdown((dd) =>
-				dd
-					.addOption('hover', S.optHover)
-					.addOption('click', S.optClick)
-					.setValue(this.plugin.settings.trigger)
-					.onChange(async (value) => {
-						await this.plugin.setTrigger(value);
-					})
-			);
+			// ---------- 图标（点选） ----------
+			{
+				name: S.setIconName,
+				desc: S.setIconDesc(iconDisplayName(plugin.settings.icon)),
+				render: (setting) => {
+					setting
+						.setName(S.setIconName)
+						.setDesc(S.setIconDesc(iconDisplayName(plugin.settings.icon)));
 
-		const iconSetting = new Setting(containerEl)
-			.setName(S.setIconName)
-			.setDesc(S.setIconDesc(iconDisplayName(this.plugin.settings.icon)));
+					// 当前图标的预览，选完立刻换
+					const iconPreview = setting.controlEl.createDiv({ cls: 'nav-dock-icon-preview' });
+					setIcon(iconPreview, plugin.settings.icon);
 
-		// 当前图标的预览，选完立刻换
-		const iconPreview = iconSetting.controlEl.createDiv({ cls: 'nav-dock-icon-preview' });
-		setIcon(iconPreview, this.plugin.settings.icon);
+					setting.addButton((btn) =>
+						btn.setButtonText(S.btnPickIcon).onClick(() => {
+							new IconPickerModal(app, plugin.settings.icon, async (id) => {
+								plugin.settings.icon = id;
+								await plugin.saveSettings();
+								plugin.refreshRibbonIcon();
+								setIcon(iconPreview, id);
+								setting.setDesc(S.setIconDesc(iconDisplayName(id)));
+							}, S).open();
+						})
+					);
+				},
+			},
 
-		iconSetting.addButton((btn) =>
-			btn.setButtonText(S.btnPickIcon).onClick(() => {
-				new IconPickerModal(this.app, this.plugin.settings.icon, async (id) => {
-					this.plugin.settings.icon = id;
-					await this.plugin.saveSettings();
-					this.plugin.refreshRibbonIcon();
-					setIcon(iconPreview, id);
-					iconSetting.setDesc(S.setIconDesc(iconDisplayName(id)));
-				}, S).open();
-			})
-		);
+			// ---------- 提示文字 ----------
+			{
+				name: S.setLabel,
+				desc: S.setLabelDesc,
+				render: (setting) => {
+					setting.setName(S.setLabel).setDesc(S.setLabelDesc).addText((text) =>
+						text
+							.setPlaceholder(S.setLabelPlaceholder)
+							.setValue(plugin.settings.label)
+							.onChange(async (value) => {
+								plugin.settings.label = value.trim();
+								await plugin.saveSettings();
+								plugin.refreshRibbonIcon();
+							})
+					);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setLabel)
-			.setDesc(S.setLabelDesc)
-			.addText((text) =>
-				text
-					.setPlaceholder(S.setLabelPlaceholder)
-					.setValue(this.plugin.settings.label)
-					.onChange(async (value) => {
-						this.plugin.settings.label = value.trim();
-						await this.plugin.saveSettings();
-						this.plugin.refreshRibbonIcon();
-					})
-			);
+			// ---------- 浮层宽度 ----------
+			{
+				name: S.setWidth,
+				desc: S.setWidthDesc,
+				render: (setting) => {
+					setting.setName(S.setWidth).setDesc(S.setWidthDesc).addSlider((slider) =>
+						slider
+							.setLimits(280, 720, 10)
+							.setValue(plugin.settings.width)
+							.onChange(async (value) => {
+								plugin.settings.width = value;
+								await plugin.saveSettings();
+								plugin.applySize();
+								plugin.reposition();
+							})
+					);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setWidth)
-			.setDesc(S.setWidthDesc)
-			.addSlider((slider) =>
-				slider
-					.setLimits(280, 720, 10)
-					.setValue(this.plugin.settings.width)
-					.onChange(async (value) => {
-						this.plugin.settings.width = value;
-						await this.plugin.saveSettings();
-						this.plugin.applySize();
-						this.plugin.reposition();
-					})
-			);
+			// ---------- 高度自适应上限 ----------
+			{
+				name: S.setMaxHeight,
+				desc: S.setMaxHeightDesc,
+				render: (setting) => {
+					setting
+						.setName(S.setMaxHeight)
+						.setDesc(S.setMaxHeightDesc)
+						.addSlider((slider) =>
+							slider
+								.setLimits(40, 95, 1)
+								.setValue(plugin.settings.maxHeightVh)
+								.onChange(async (value) => {
+									plugin.settings.maxHeightVh = value;
+									await plugin.saveSettings();
+									plugin.applySize();
+									plugin.reposition();
+								})
+						)
+						.addButton((btn) =>
+							btn.setButtonText(S.btnAutoHeight).onClick(async () => {
+								plugin.settings.height = 0;
+								await plugin.saveSettings();
+								plugin.applySize();
+								plugin.reposition();
+							})
+						);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setMaxHeight)
-			.setDesc(S.setMaxHeightDesc)
-			.addSlider((slider) =>
-				slider
-					.setLimits(40, 95, 1)
-					.setValue(this.plugin.settings.maxHeightVh)
-					.onChange(async (value) => {
-						this.plugin.settings.maxHeightVh = value;
-						await this.plugin.saveSettings();
-						this.plugin.applySize();
-						this.plugin.reposition();
-					})
-			)
-			.addButton((btn) =>
-				btn.setButtonText(S.btnAutoHeight).onClick(async () => {
-					this.plugin.settings.height = 0;
-					await this.plugin.saveSettings();
-					this.plugin.applySize();
-					this.plugin.reposition();
-				})
-			);
+			// ---------- 重置尺寸 ----------
+			{
+				name: S.setResetSize,
+				desc: S.setResetSizeDesc(DEFAULT_SETTINGS.width),
+				render: (setting) => {
+					setting
+						.setName(S.setResetSize)
+						.setDesc(S.setResetSizeDesc(DEFAULT_SETTINGS.width))
+						.addButton((btn) =>
+							btn.setButtonText(S.btnReset).onClick(async () => {
+								plugin.settings.width = DEFAULT_SETTINGS.width;
+								plugin.settings.height = 0;
+								await plugin.saveSettings();
+								plugin.applySize();
+								plugin.reposition();
+								this.update();
+							})
+						);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setResetSize)
-			.setDesc(S.setResetSizeDesc(DEFAULT_SETTINGS.width))
-			.addButton((btn) =>
-				btn.setButtonText(S.btnReset).onClick(async () => {
-					this.plugin.settings.width = DEFAULT_SETTINGS.width;
-					this.plugin.settings.height = 0;
-					await this.plugin.saveSettings();
-					this.plugin.applySize();
-					this.plugin.reposition();
-					this.display();
-				})
-			);
+			// ---------- 显示标题栏 ----------
+			{
+				name: S.setShowHeader,
+				desc: S.setShowHeaderDesc,
+				render: (setting) => {
+					setting.setName(S.setShowHeader).setDesc(S.setShowHeaderDesc).addToggle((toggle) =>
+						toggle.setValue(plugin.settings.showHeader).onChange(async (value) => {
+							plugin.settings.showHeader = value;
+							await plugin.saveSettings();
+							plugin.syncSearchBar();
+						})
+					);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setShowHeader)
-			.setDesc(S.setShowHeaderDesc)
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.showHeader).onChange(async (value) => {
-					this.plugin.settings.showHeader = value;
-					await this.plugin.saveSettings();
-				})
-			);
+			// ---------- 显示文档搜索栏 ----------
+			{
+				name: S.setShowSearch,
+				desc: S.setShowSearchDesc,
+				render: (setting) => {
+					setting.setName(S.setShowSearch).setDesc(S.setShowSearchDesc).addToggle((toggle) =>
+						toggle.setValue(plugin.settings.showSearch).onChange(async (value) => {
+							plugin.settings.showSearch = value;
+							await plugin.saveSettings();
+							plugin.syncSearchBar();
+						})
+					);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setLinkMode)
-			.setDesc(S.setLinkModeDesc)
-			.addDropdown((dd) =>
-				dd
-					.addOption('new-tab', S.optNewTab)
-					.addOption('current-tab', S.optCurrentTab)
-					.setValue(this.plugin.settings.linkOpenMode)
-					.onChange(async (value) => {
-						this.plugin.settings.linkOpenMode = value;
-						await this.plugin.saveSettings();
-					})
-			);
+			// ---------- 双链打开位置 ----------
+			{
+				name: S.setLinkMode,
+				desc: S.setLinkModeDesc,
+				render: (setting) => {
+					setting.setName(S.setLinkMode).setDesc(S.setLinkModeDesc).addDropdown((dd) =>
+						dd
+							.addOption('new-tab', S.optNewTab)
+							.addOption('current-tab', S.optCurrentTab)
+							.setValue(plugin.settings.linkOpenMode)
+							.onChange(async (value) => {
+								plugin.settings.linkOpenMode = value === 'current-tab' ? 'current-tab' : 'new-tab';
+								await plugin.saveSettings();
+							})
+					);
+				},
+			},
 
-		new Setting(containerEl)
-			.setName(S.setCloseOnLink)
-			.setDesc(S.setCloseOnLinkDesc)
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.closeOnLink).onChange(async (value) => {
-					this.plugin.settings.closeOnLink = value;
-					await this.plugin.saveSettings();
-				})
-			);
+			// ---------- 点击链接后收起 ----------
+			{
+				name: S.setCloseOnLink,
+				desc: S.setCloseOnLinkDesc,
+				render: (setting) => {
+					setting.setName(S.setCloseOnLink).setDesc(S.setCloseOnLinkDesc).addToggle((toggle) =>
+						toggle.setValue(plugin.settings.closeOnLink).onChange(async (value) => {
+							plugin.settings.closeOnLink = value;
+							await plugin.saveSettings();
+						})
+					);
+				},
+			},
+		];
 	}
 }

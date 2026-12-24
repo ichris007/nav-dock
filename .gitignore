@@ -1,0 +1,4 @@
+node_modules/
+__pycache__/
+_test/*.png
+.DS_Store

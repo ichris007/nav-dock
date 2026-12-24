@@ -7,9 +7,11 @@
  */
 import { Notice, setIcon, Component, normalizePath, TFile } from 'obsidian';
 import { MIN_WIDTH, MIN_HEIGHT, VIEWPORT_MARGIN, WARN_INTERVAL } from './constants';
+import { leafInternal } from './shims';
+import type { NavDockHost, OpenPanelOptions } from './types';
 
 export const panelMethods = {
-resolveFile(this: any) {
+resolveFile(this: NavDockHost): TFile | null {
 	const raw = (this.settings.notePath || '').trim();
 	if (!raw) return null;
 
@@ -20,20 +22,21 @@ resolveFile(this: any) {
 	if (direct instanceof TFile) return direct;
 
 	// 兜底：只写了文件名（如「导航」）或路径有偏差时，按 basename 找
-	const basename = withExt.split('/').pop().replace(/\.md$/i, '');
+	const base = withExt.split('/').pop() ?? '';
+	const basename = base.replace(/\.md$/i, '');
 	const byName = this.app.vault.getMarkdownFiles().find((f) => f.basename === basename);
 	return byName || null;
 },
 
 /** 配置缺失或文件找不到时提示；悬停触发很频繁，所以做节流 */
-warnOnce(this: any, message) {
+warnOnce(this: NavDockHost, message: string) {
 	const now = Date.now();
 	if (now - this.lastWarnAt < WARN_INTERVAL) return;
 	this.lastWarnAt = now;
 	new Notice(message);
 },
 
-async openPanel(this: any, options: any = {}) {
+async openPanel(this: NavDockHost, options: OpenPanelOptions = {}) {
 	const file = this.resolveFile();
 	if (!file) {
 		const S = this.uiStrings();
@@ -60,8 +63,9 @@ async openPanel(this: any, options: any = {}) {
 	if (this.placement === 'center') {
 		panel.addClass('is-centered');
 		// 轻遮罩：点击即关闭，同时挡住背景的交互，像一扇独立窗口
-		this.backdropEl = document.body.createDiv({ cls: 'nav-dock-backdrop' });
-		this.backdropEl.addEventListener('click', () => this.closePanel());
+		const backdrop = document.body.createDiv({ cls: 'nav-dock-backdrop' });
+		this.backdropEl = backdrop;
+		backdrop.addEventListener('click', () => this.closePanel());
 	}
 
 	if (this.settings.showHeader) {
@@ -76,7 +80,7 @@ async openPanel(this: any, options: any = {}) {
 		this.decorateTriggerButton(triggerBtn);
 		triggerBtn.addEventListener('click', (evt) => {
 			evt.stopPropagation();
-			this.setTrigger(this.settings.trigger === 'hover' ? 'click' : 'hover');
+			void this.setTrigger(this.settings.trigger === 'hover' ? 'click' : 'hover');
 		});
 
 		const openBtn = header.createEl('button', {
@@ -93,6 +97,9 @@ async openPanel(this: any, options: any = {}) {
 
 	const body = panel.createDiv({ cls: 'nav-dock-body markdown-preview-view markdown-rendered' });
 	const sizer = body.createDiv({ cls: 'markdown-preview-sizer markdown-preview-section' });
+
+	// 标题栏下方、正文上方：文档内搜索栏（受 showSearch 开关控制）
+	this.mountSearchBar(panel, body);
 
 	const resizeHandle = panel.createDiv({
 		cls: 'nav-dock-resize',
@@ -123,6 +130,9 @@ async openPanel(this: any, options: any = {}) {
 
 	await this.renderPanelContent(sizer, file);
 
+	// 内容渲染完成后，若之前留着搜索词就按新 DOM 重跑一次
+	if (this.searchQuery) this.runSearch(this.searchQuery);
+
 	// 内容高度确定后重新定位并淡入
 	this.reposition();
 	// 用 window.requestAnimationFrame：弹出窗口（popout window）里裸调用会绑到错误的作用域
@@ -139,7 +149,8 @@ async openPanel(this: any, options: any = {}) {
 	panel.addEventListener('click', (evt) => {
 		// 编辑态里点击是在放光标 / 选词，交给编辑器自己处理
 		if (this.isEditing()) return;
-		const link = (evt.target as Element).closest('a.internal-link');
+		const targetEl = evt.target;
+		const link = targetEl instanceof Element ? targetEl.closest('a.internal-link') : null;
 		if (!link) return;
 
 		const href = link.getAttribute('data-href') || link.getAttribute('href') || '';
@@ -161,14 +172,16 @@ async openPanel(this: any, options: any = {}) {
 
 		if (!newTab) {
 			// 「当前标签页」模式：就地替换，不查重
-			this.app.workspace.openLinkText(href, this.currentFilePath || '', false);
+			void this.app.workspace.openLinkText(href, this.currentFilePath || '', false);
 		} else {
-			const { file, subpath } = this.resolveLinkTarget(href);
+			const linkTarget = this.resolveLinkTarget(href);
+			const targetFile = linkTarget.file;
+			const subpath = linkTarget.subpath;
 			// 已经开着就跳过去，别开重复的 tab（Ctrl/Cmd 除外）
-			const existing = file && !forceNew ? this.findOpenLeaf(file) : null;
+			const existing = targetFile && !forceNew ? this.findOpenLeaf(targetFile) : null;
 
 			if (existing) {
-				this.activateLeaf(existing, file, subpath);
+				this.activateLeaf(existing, targetFile, subpath);
 			} else {
 				// 落在「当前激活窗格里、当前 tab 的右侧」。
 				// 不用 workspace.openLinkText(..., 'tab')：它按全局 activeTime 选组，
@@ -176,7 +189,7 @@ async openPanel(this: any, options: any = {}) {
 				const leaf = this.createTabBeside(this.getActiveMainLeaf());
 				// 同上：新 tab 被激活是我们造成的，不能改 lastUserLeaf
 				this.markSelfActivated(leaf);
-				leaf.openLinkText(href, this.currentFilePath || '', { active: true });
+				void leafInternal(leaf).openLinkText(href, this.currentFilePath || '', { active: true });
 			}
 		}
 
@@ -189,13 +202,14 @@ async openPanel(this: any, options: any = {}) {
 	// 外部链接只负责按设置收起，默认行为交给浏览器
 	panel.addEventListener('click', (evt) => {
 		if (!this.settings.closeOnLink) return;
-		if (!(evt.target as Element).closest('a.external-link')) return;
+		const targetEl = evt.target;
+		if (!(targetEl instanceof Element) || !targetEl.closest('a.external-link')) return;
 		window.setTimeout(() => this.closePanel(), 0);
 	});
 },
 
 /** 浮层内滚动到指定标题（文档内 #锚点） */
-scrollPanelToHeading(this: any, heading) {
+scrollPanelToHeading(this: NavDockHost, heading: string) {
 	const panel = this.panelEl;
 	if (!panel || !heading) return;
 	for (const el of panel.querySelectorAll('[data-heading]')) {
@@ -207,7 +221,7 @@ scrollPanelToHeading(this: any, heading) {
 },
 
 /** 按设置应用宽高：height 为 0 时高度自适应，否则用拖拽保存的固定高度 */
-applySize(this: any) {
+applySize(this: NavDockHost) {
 	const panel = this.panelEl;
 	if (!panel) return;
 
@@ -226,7 +240,7 @@ applySize(this: any) {
 },
 
 /** 右下角拖拽：左上角固定，右下角跟手；尺寸写回设置 */
-bindResize(this: any, panel, handle) {
+bindResize(this: NavDockHost, panel: HTMLElement, handle: HTMLElement) {
 	handle.addEventListener('mousedown', (evt) => {
 		evt.preventDefault();
 		evt.stopPropagation();
@@ -251,7 +265,7 @@ bindResize(this: any, panel, handle) {
 		const maxW = Math.max(MIN_WIDTH, window.innerWidth - startRect.left - VIEWPORT_MARGIN);
 		const maxH = Math.max(MIN_HEIGHT, window.innerHeight - startRect.top - VIEWPORT_MARGIN);
 
-		const onMove = (ev) => {
+		const onMove = (ev: MouseEvent) => {
 			if (!this.panelEl) return;
 			const w = Math.min(Math.max(startW + ev.clientX - startX, MIN_WIDTH), maxW);
 			const h = Math.min(Math.max(startH + ev.clientY - startY, MIN_HEIGHT), maxH);
@@ -259,7 +273,7 @@ bindResize(this: any, panel, handle) {
 			panel.style.height = `${Math.round(h)}px`;
 		};
 
-		const onUp = (ev) => {
+		const onUp = (ev: MouseEvent) => {
 			document.removeEventListener('mousemove', onMove, true);
 			document.removeEventListener('mouseup', onUp, true);
 			this.resizing = false;
@@ -270,7 +284,7 @@ bindResize(this: any, panel, handle) {
 
 			this.settings.width = Math.round(panel.offsetWidth);
 			this.settings.height = Math.round(panel.offsetHeight);
-			this.saveSettings();
+			void this.saveSettings();
 			// 拖拽时清掉了 max-height，这里按新尺寸重新写回（含视口上限）
 			this.applySize();
 
@@ -287,7 +301,7 @@ bindResize(this: any, panel, handle) {
 },
 
 /** 定位：dock 贴 ribbon 图标；center 居中于视口 */
-reposition(this: any) {
+reposition(this: NavDockHost) {
 	const panel = this.panelEl;
 	if (!panel) return;
 
@@ -315,7 +329,7 @@ reposition(this: any) {
 	panel.style.top = `${Math.round(top)}px`;
 },
 
-closePanel(this: any, reason?: any) {
+closePanel(this: NavDockHost, reason?: string) {
 	this.cancelClose();
 	// 排查「浮层莫名消失」时用：console 里过滤 nav-dock 就能看到是谁关的
 	if (reason) console.debug('[nav-dock] 关闭浮层：' + reason);
@@ -323,6 +337,7 @@ closePanel(this: any, reason?: any) {
 	// 编辑中关窗：先把内容强制存盘再卸载，否则未到 2 秒防抖的改动会丢
 	this.exitEditing();
 	this.teardownEmbed();
+	this.unmountSearchBar();
 
 	// 预览浮层挂在 body 上，不会随本浮层一起销毁，必须手动收
 	this.dismissHoverPreview();

@@ -1,0 +1,43 @@
+# 发布 Release 时自动构建资产并生成 GitHub artifact attestation。
+#
+# Obsidian 社区审核会检查 Release 上的 main.js / styles.css 是否带有
+# build provenance attestation（证明资产确实由本仓库源码构建）。
+# 建 Release（tag = manifest.json 的 version，不带 v 前缀）后本工作流自动运行。
+name: Release assets & provenance
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+  attestations: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            main.js
+            styles.css
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" manifest.json main.js styles.css --clobber

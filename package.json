@@ -1,6 +1,6 @@
 {
   "name": "nav-dock",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Nav Dock — ribbon 图标弹出 md 导航浮层（Lifein 自用插件）",
   "main": "main.js",
   "scripts": {

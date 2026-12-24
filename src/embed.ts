@@ -8,8 +8,10 @@
  *   3. showPreview 会把 inlineTitleEl / metadataEditor prepend 到 renderer.header.el，
  *      所以样式选择器不能用 >。
  */
-import { MarkdownRenderer, Scope } from 'obsidian';
+import { MarkdownRenderer, Scope, type TFile } from 'obsidian';
 import { isNonEditableTarget } from './constants';
+import { appInternal, type EmbedContext } from './shims';
+import type { NavDockHost } from './types';
 
 export const embedMethods = {
 /* ---------- 渲染：可编辑嵌入，失败回退只读 ---------- */
@@ -22,21 +24,26 @@ export const embedMethods = {
  * 和主窗口里点 `![[笔记]]` 是同一套东西。`embedRegistry` 不在公开 d.ts 里，
  * 所以整条路径都套 try/catch —— 拿不到就退回只读渲染，不影响打开。
  */
-async renderPanelContent(this: any, sizer, file) {
+async renderPanelContent(this: NavDockHost, sizer: HTMLElement, file: TFile) {
 	if (this.mountEmbed(sizer, file)) {
-		try {
-			await this.embed.loadFile();
-			return;
-		} catch (err) {
-			console.error('[nav-dock] 可编辑嵌入加载失败，回退只读渲染', err);
-			this.teardownEmbed();
-			sizer.empty();
+		const embed = this.embed;
+		if (embed) {
+			try {
+				await embed.loadFile();
+				return;
+			} catch (err) {
+				console.error('[nav-dock] 可编辑嵌入加载失败，回退只读渲染', err);
+				this.teardownEmbed();
+				sizer.empty();
+			}
 		}
 	}
 
 	try {
 		const markdown = await this.app.vault.cachedRead(file);
-		await MarkdownRenderer.render(this.app, markdown, sizer, file.path, this.renderComponent);
+		const component = this.renderComponent;
+		if (!component) return;
+		await MarkdownRenderer.render(this.app, markdown, sizer, file.path, component);
 	} catch (err) {
 		console.error('[nav-dock] 渲染失败', err);
 		sizer.empty();
@@ -52,15 +59,17 @@ async renderPanelContent(this: any, sizer, file) {
  * 返回的实例（内部类 MarkdownEmbed）继承 Component，构造时就建好
  * previewEl / editorEl，`editable` 默认 false（阅读模式里的嵌入是只读的）。
  */
-mountEmbed(this: any, containerEl, file) {
-	const registry = this.app.embedRegistry;
+mountEmbed(this: NavDockHost, containerEl: HTMLElement, file: TFile): boolean {
+	const registry = appInternal(this.app).embedRegistry;
 	if (!registry || typeof registry.getEmbedCreator !== 'function') return false;
+	const rc = this.renderComponent;
+	if (!rc) return false;
 
 	try {
 		const creator = registry.getEmbedCreator(file);
 		if (!creator) return false;
 
-		const ctx = {
+		const ctx: EmbedContext = {
 			app: this.app,
 			containerEl,
 			linktext: file.path,
@@ -73,7 +82,7 @@ mountEmbed(this: any, containerEl, file) {
 
 		embed.editable = true;
 		// 挂到 renderComponent 下，关窗时随它一起 unload
-		this.renderComponent.addChild(embed);
+		rc.addChild(embed);
 		this.embed = embed;
 		return true;
 	} catch (err) {
@@ -83,7 +92,7 @@ mountEmbed(this: any, containerEl, file) {
 },
 
 /** 卸掉嵌入并把引用清干净（回退渲染、关窗都要走） */
-teardownEmbed(this: any) {
+teardownEmbed(this: NavDockHost) {
 	const embed = this.embed;
 	if (!embed) return;
 	this.embed = null;
@@ -106,7 +115,7 @@ teardownEmbed(this: any) {
 
 /* ---------- 编辑态 ---------- */
 
-isEditing(this: any) {
+isEditing(this: NavDockHost): boolean {
 	return !!(this.embed && this.embed.editMode);
 },
 
@@ -116,7 +125,7 @@ isEditing(this: any) {
  * 排除链接、按钮、输入框、可折叠指示器和「拖选文字」：这些要么是原本的
  * 点击行为，要么是用户想复制内容，都不该切编辑。
  */
-handleBodyClick(this: any, evt) {
+handleBodyClick(this: NavDockHost, evt: MouseEvent) {
 	if (!this.embed || this.isEditing()) return;
 	if (evt.button !== 0 || evt.shiftKey || evt.defaultPrevented) return;
 	if (isNonEditableTarget(evt.target)) return;
@@ -130,11 +139,12 @@ handleBodyClick(this: any, evt) {
 	this.enterEditing();
 },
 
-enterEditing(this: any) {
-	if (!this.embed || this.isEditing()) return;
+enterEditing(this: NavDockHost) {
+	const embed = this.embed;
+	if (!embed || this.isEditing()) return;
 	this.cancelClose();
 	try {
-		this.embed.showEditor();
+		embed.showEditor();
 	} catch (err) {
 		console.error('[nav-dock] 进入编辑失败', err);
 		return;
@@ -143,6 +153,9 @@ enterEditing(this: any) {
 	// 否则会被 Obsidian 全局键位吃掉。做法与原生预览浮层一致。
 	this.pushEditScope();
 	if (this.panelEl) this.panelEl.addClass('is-editing');
+	// 进编辑：CM6 接管正文 DOM，清掉高亮并让搜索栏显示「编辑态暂停」
+	this.clearSearchHighlights();
+	this.updateSearchCount();
 },
 
 /**
@@ -151,18 +164,22 @@ enterEditing(this: any) {
  * `showPreview(true)` 内部会 `destroyEditor(true)` → 取编辑器当前文档 →
  * `save(text, true)` 强制写盘。不带 true 的话未到 2 秒防抖的改动会丢。
  */
-exitEditing(this: any) {
-	if (!this.isEditing()) return;
+exitEditing(this: NavDockHost) {
+	const embed = this.embed;
+	if (!embed || !this.isEditing()) return;
 	try {
-		this.embed.showPreview(true);
+		embed.showPreview(true);
 	} catch (err) {
 		console.error('[nav-dock] 退出编辑失败', err);
 	}
 	this.popEditScope();
 	if (this.panelEl) this.panelEl.removeClass('is-editing');
+	// 退出编辑：正文 DOM 已换回预览，按保留的查询词重跑搜索
+	if (this.searchQuery) this.runSearch(this.searchQuery);
+	else this.updateSearchCount();
 },
 
-pushEditScope(this: any) {
+pushEditScope(this: NavDockHost) {
 	if (this.editScope) return;
 	try {
 		const scope = new Scope(this.app.scope);
@@ -178,9 +195,9 @@ pushEditScope(this: any) {
 	}
 },
 
-popEditScope(this: any) {
-	if (!this.editScope) return;
+popEditScope(this: NavDockHost) {
 	const scope = this.editScope;
+	if (!scope) return;
 	this.editScope = null;
 	try {
 		this.app.keymap.popScope(scope);

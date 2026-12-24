@@ -4,35 +4,31 @@
  * 为什么不用输入框：没人记得住图标名。getIconIds() 一次给 1500+ 个，全渲染会卡，
  * 所以每批 240 个、滚到底自动续渲染，顶部搜索框按 id 子串过滤。
  */
-import { Modal, getIconIds, setIcon } from 'obsidian';
+import { Modal, getIconIds, setIcon, type App } from 'obsidian';
 import type { Strings } from './i18n';
-
-/** 类体是从 main.js 原样搬运的 JS，字段声明用 interface 合并补上（不动类体）
-  * ⚠ interface 必须和 class 一样是 exported，否则合并报 TS2395 */
-export interface IconPickerModal {
-	current: string;
-	onChoose: (id: string) => void;
-	query: string;
-	matches: string[];
-	rendered: number;
-	searchEl: HTMLInputElement;
-	gridEl: HTMLElement;
-	footerEl: HTMLElement;
-	strings: Strings;
-}
 
 /** 图标库每批渲染多少个（图标有 1500+ 个，一次全渲染会卡） */
 const ICON_PAGE = 240;
 
 /** 图标 id 的展示名：getIconIds() 给的是 lucide-xxx，显示时去掉前缀更好读 */
-export function iconDisplayName(id) {
+export function iconDisplayName(id: string): string {
 	return String(id || '').replace(/^lucide-/, '');
 }
 
 /** 点选图标：搜索框 + 图标网格，点一下即确认。
   * strings 由调用方（设置页）按当前界面语言传入，模态框不自己探测语言 */
 export class IconPickerModal extends Modal {
-	constructor(app, current, onChoose, strings) {
+	current: string;
+	onChoose: (id: string) => void;
+	query: string;
+	matches: string[];
+	rendered: number;
+	searchEl!: HTMLInputElement;
+	gridEl!: HTMLElement;
+	footerEl!: HTMLElement;
+	strings: Strings;
+
+	constructor(app: App, current: string, onChoose: (id: string) => void, strings: Strings) {
 		super(app);
 		this.current = current || '';
 		this.onChoose = onChoose;
@@ -42,7 +38,7 @@ export class IconPickerModal extends Modal {
 		this.rendered = 0;
 	}
 
-	onOpen() {
+	onOpen(): void {
 		const S = this.strings;
 		const { contentEl, titleEl } = this;
 		titleEl.setText(S.iconPickerTitle);
@@ -66,8 +62,9 @@ export class IconPickerModal extends Modal {
 
 		this.gridEl = contentEl.createDiv({ cls: 'nav-dock-icon-grid' });
 		this.gridEl.addEventListener('click', (evt) => {
-			const item = (evt.target as Element).closest('.nav-dock-icon-item');
-			if (item && (item as HTMLElement).dataset.icon) this.pick((item as HTMLElement).dataset.icon);
+			const targetEl = evt.target;
+			const item = targetEl instanceof Element ? targetEl.closest('.nav-dock-icon-item') : null;
+			if (item instanceof HTMLElement && item.dataset.icon) this.pick(item.dataset.icon);
 		});
 		// 滚到底自动续渲染下一批
 		this.gridEl.addEventListener('scroll', () => {
@@ -82,7 +79,7 @@ export class IconPickerModal extends Modal {
 	}
 
 	/** 按当前关键词重算匹配列表并从头渲染 */
-	refresh() {
+	refresh(): void {
 		const all = typeof getIconIds === 'function' ? getIconIds() : [];
 		const q = this.query.trim().toLowerCase();
 		this.matches = q
@@ -101,12 +98,12 @@ export class IconPickerModal extends Modal {
 	 * 当前图标可能是 compass，也可能是 lucide-compass（getIconIds 的写法），
 	 * 比较时统一去前缀，否则老配置永远不高亮。
 	 */
-	isCurrent(id) {
+	isCurrent(id: string): boolean {
 		return !!this.current && iconDisplayName(id) === iconDisplayName(this.current);
 	}
 
 	/** 追加渲染一批 */
-	renderMore() {
+	renderMore(): void {
 		const S = this.strings;
 		const end = Math.min(this.matches.length, this.rendered + ICON_PAGE);
 		for (let i = this.rendered; i < end; i++) {
@@ -130,13 +127,13 @@ export class IconPickerModal extends Modal {
 		);
 	}
 
-	pick(id) {
+	pick(id: string): void {
 		if (!id) return;
 		this.onChoose(id);
 		this.close();
 	}
 
-	onClose() {
+	onClose(): void {
 		this.contentEl.empty();
 	}
 }

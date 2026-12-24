@@ -21,6 +21,7 @@ Nav Dock opens a pop-up panel beside a Ribbon icon and displays a Markdown docum
 - **Smart link handling:** Activates a note that's already open in the workspace instead of creating a duplicate tab. Hold `Ctrl` / `Cmd` while clicking to force a new tab.
 - **Wikilink hover previews:** Hover over a `[[wikilink]]` in the panel to preview the linked note without holding `Cmd`.
 - **Edit in place:** Click the body to start editing. Changes are saved automatically; press `Esc` to exit editing.
+- **In-note search:** An optional search row at the top of the panel finds text in the current navigation note, highlights every match, and lets you step through them. It pauses automatically while editing.
 - **Resizable panel:** Drag the panel's bottom-right corner to adjust its width and height. The size is saved and reused the next time you open it.
 - **Quick navigation-note search:** Type in the settings field to filter notes by filename and folder path.
 - **Built-in icon picker:** Search and choose from 1,500+ icons, with incremental loading as you scroll.
@@ -44,7 +45,7 @@ Use this when you need a specific version or the directory is unreachable.
 2. Extract the archive and place `main.js`, `manifest.json`, and `styles.css` in your vault's `.obsidian/plugins/nav-dock/` directory.
 3. Restart Obsidian, go to **Settings → Community plugins**, refresh the plugin list, and enable **Nav Dock**.
 
-**Requirements:** Obsidian 1.5.0 or later. Desktop only.
+**Requirements:** Obsidian 1.13.0 or later. Desktop only.
 
 ## Quick Start
 
@@ -71,6 +72,7 @@ Additional details:
 - Opening the panel from the Ribbon places it next to the Ribbon.
 - Opening it through a command, keyboard shortcut, or URI places it in the center of the screen with an overlay. Click the overlay to close the panel.
 - Drag the panel's bottom-right corner to resize it. Manually dragging the height may override the automatic height setting; you can restore automatic sizing in Settings.
+- With **Show in-note search bar** enabled, a search row appears at the top of the panel. Typing highlights all matches in the current note and shows `current / total`; use the up/down arrows or `Enter` / `Shift+Enter` to step through them. `Esc` clears the search first, then closes the panel on a second press. While the search field is focused, the panel stays pinned so it won't collapse when the pointer moves away.
 
 ### Commands and keyboard shortcuts
 
@@ -112,6 +114,7 @@ Add these URIs as links in your notes, or call them through Meta Bind or a butto
 | **Automatic height limit** | Set the maximum automatic height as a percentage of the viewport. If the content exceeds the limit, the panel scrolls internally. |
 | **Restore automatic sizing / Reset size** | Restore automatic height, or reset both width and height to their defaults. |
 | **Show title bar** | Display the filename and an **Open in tab** button at the top of the panel. |
+| **Show in-note search bar** | Enabled by default. Adds a search row at the top of the panel to find text in the navigation note, with highlights and next/previous navigation. Paused while editing. |
 | **Wikilink opening location** | Open links in a new tab or the current tab. `Ctrl` / `Cmd`-click always opens a new tab. |
 | **Close after clicking a link** | Enabled by default. The panel closes after a regular link is clicked; in-note heading links such as `#Heading` do not close it. |
 | **Editing** | No separate toggle is needed. Click the body to edit, then press `Esc` to exit. Changes are saved automatically. |

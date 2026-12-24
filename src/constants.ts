@@ -13,6 +13,7 @@ export interface NavDockSettings {
 	gap: number;
 	closeOnLink: boolean;
 	showHeader: boolean;
+	showSearch: boolean;
 	maxHeightVh: number;
 	language: 'auto' | 'zh' | 'en';
 }
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: NavDockSettings = {
 	gap: 8,              // 与 ribbon 的水平间距 px
 	closeOnLink: true,   // 点击内部/外部链接后自动收起
 	showHeader: true,    // 显示顶部标题栏（文件名 + 在标签页打开）
+	showSearch: true,    // 显示浮层顶部的文档内搜索栏
 	maxHeightVh: 78,     // 高度自适应时的上限（视口百分比）
 	language: 'auto',    // 界面语言：'auto' 跟随 Obsidian / 'zh' / 'en'
 };
@@ -46,9 +48,9 @@ export const WARN_INTERVAL = 5000;   // 配置缺失时的提示节流
  * 这些元素上点一下不该切编辑：链接是原有点击行为，按钮/输入框/勾选框是控件，
  * 折叠指示器和 interactive-child 各有自己的交互。
  */
-export function isNonEditableTarget(el: Element | null): boolean {
-	if (!el || typeof (el as any).closest !== 'function') return true;
-	return !!(el as any).closest(
+export function isNonEditableTarget(el: EventTarget | null): boolean {
+	if (!(el instanceof Element)) return true;
+	return !!el.closest(
 		'a, button, input, select, textarea, label, .task-list-item-checkbox, .collapse-indicator, .interactive-child'
 	);
 }

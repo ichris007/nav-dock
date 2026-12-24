@@ -10,6 +10,8 @@
  *   它不会因鼠标离开而自己消失 —— 只判存活会让两扇窗永远不收起（v0.10.3 用户三连报）。
  */
 import { CLOSE_DELAY, HOVER_GRACE, HOVER_SOURCE, isNonEditableTarget } from './constants';
+import type { HoverEl, HoverParentLike, HoverPopoverLike } from './shims';
+import type { NavDockHost } from './types';
 
 export const previewMethods = {
 /**
@@ -21,18 +23,18 @@ export const previewMethods = {
  * （为了复用主题排版），且整扇窗挂在 document.body 下、不在 .workspace 里，
  * 所以原生委托必然丢弃。手动 trigger `hover-link` 就绕开了这一层。
  */
-handlePanelLinkHover(this: any, evt) {
+handlePanelLinkHover(this: NavDockHost, evt: MouseEvent) {
 	// 编辑态里没有链接元素，多一层判断免得出意外
 	if (this.isEditing()) return;
 	const panel = this.panelEl;
 	const target = evt.target;
-	if (!panel || !target || typeof target.closest !== 'function') return;
+	if (!panel || !(target instanceof Element)) return;
 
 	const link = target.closest('a.internal-link');
 	if (!link || !panel.contains(link)) return;
 
 	// 在链接内部的 <span> 之间移动也会冒泡 mouseover，不算重新进入
-	if (evt.relatedTarget && link.contains(evt.relatedTarget)) return;
+	if (evt.relatedTarget instanceof Node && link.contains(evt.relatedTarget)) return;
 
 	const href = link.getAttribute('data-href') || link.getAttribute('href') || '';
 	if (!href) return;
@@ -68,12 +70,12 @@ handlePanelLinkHover(this: any, evt) {
  *      就跳过 `hoverEl.hide()`（源码：`e.defaultPrevented || h.contains(...) || u.hide()`）
  *   2. 显式 showEditor() + setIsFocused(true) → 进编辑且把浮层钉住
  */
-armPopoverGuard(this: any, hoverParent) {
+armPopoverGuard(this: NavDockHost, hoverParent: HoverParentLike) {
 	const hp = hoverParent;
 	if (!hp) return;
 
 	// 浮层是 `sleep(waitTime - 100)`（约 200ms）之后才 append 到 body 的
-	const wait = (tries) => {
+	const wait = (tries: number) => {
 		if (this.hoverParent !== hp) return;   // 已经换了一扇窗，别挂到旧的上面
 		const pop = hp.hoverPopover;
 		if (pop && pop.hoverEl) {
@@ -86,8 +88,8 @@ armPopoverGuard(this: any, hoverParent) {
 	wait(0);
 },
 
-bindPopoverGuard(this: any, pop) {
-	const el = pop.hoverEl;
+bindPopoverGuard(this: NavDockHost, pop: HoverPopoverLike) {
+	const el = pop.hoverEl as HoverEl;
 	if (!el || el.__navDockGuard) return;
 	el.__navDockGuard = true;
 	// 预览刚出现，用户视线正在它上面 —— 算一次「在用」，
@@ -99,7 +101,8 @@ bindPopoverGuard(this: any, pop) {
 		(evt) => {
 			const embed = pop.embed;
 			if (!embed || !embed.editable) return;
-			if (embed.editMode) return;            // 已经在编辑，交给编辑器
+			const editing = !!embed.editMode;
+			if (editing) return;            // 已经在编辑，交给编辑器
 			if (evt.button !== 0 || evt.shiftKey) return;
 			if (isNonEditableTarget(evt.target)) return;
 
@@ -119,24 +122,29 @@ bindPopoverGuard(this: any, pop) {
 				// 已经在淡出（Hiding）的话拉回来
 				if (typeof pop.transition === 'function') pop.transition();
 
-			embed.showEditor();
-			// 把键盘焦点真正送进编辑器：Obsidian 的 shouldShowSelf() 有
-			// `hoverEl.contains(activeElement)` 这一条，焦点落进来浮层才钉得住，
-			// 我们那颗 isFocused 钉子只是兜底（且必须能撤，见 unpinHoverPreview）。
-			if (embed.editMode && typeof embed.editMode.focus === 'function') {
-				try {
-					embed.editMode.focus();
-				} catch {
-					/* 忽略 */
+				embed.showEditor();
+				// showEditor() 内部才把 editMode 设上（前面用布尔量判过，
+				// 没有直接窄化 embed.editMode，这里读到的仍是完整类型）
+				const editMode = embed.editMode;
+				// 把键盘焦点真正送进编辑器：Obsidian 的 shouldShowSelf() 有
+				// `hoverEl.contains(activeElement)` 这一条，焦点落进来浮层才钉得住，
+				// 我们那颗 isFocused 钉子只是兜底（且必须能撤，见 unpinHoverPreview）。
+				if (editMode && typeof editMode.focus === 'function') {
+					try {
+						editMode.focus();
+					} catch {
+						/* 忽略 */
+					}
 				}
+				// 编辑模式销毁（切回预览）时收掉浮层，和原生行为一致
+				if (editMode && typeof editMode.register === 'function') {
+					editMode.register(() => {
+						if (typeof pop.hide === 'function') pop.hide();
+					});
+				}
+			} catch (err) {
+				console.error('[nav-dock] 预览浮层进入编辑失败', err);
 			}
-			// 编辑模式销毁（切回预览）时收掉浮层，和原生行为一致
-			if (embed.editMode && typeof embed.editMode.register === 'function') {
-				embed.editMode.register(() => pop.hide());
-			}
-		} catch (err) {
-			console.error('[nav-dock] 预览浮层进入编辑失败', err);
-		}
 		},
 		true
 	);
@@ -148,13 +156,13 @@ bindPopoverGuard(this: any, pop) {
  * 预览浮层挂在 document.body 上、不在本浮层的 DOM 里，所有「点在
  * 外面就关」的判断都要把它算进来，否则一碰到预览就误关。
  */
-isInsideHoverPopover(this: any, el) {
+isInsideHoverPopover(this: NavDockHost, el: Element): boolean {
 	const hp = this.hoverParent;
 	const pop = hp && hp.hoverPopover;
 	const hoverEl = pop && pop.hoverEl;
 	if (!hoverEl || !el) return false;
 	if (hoverEl === el) return true;
-	return typeof el.closest === 'function' && hoverEl.contains(el);
+	return hoverEl.contains(el);
 },
 
 /**
@@ -164,12 +172,12 @@ isInsideHoverPopover(this: any, el) {
  * flush：预览里的嵌入也可能正在编辑（Obsidian 给它的 embed 设了
  * editable），直接 hide 会把没落盘的改动丢掉。
  */
-dismissHoverPreview(this: any) {
+dismissHoverPreview(this: NavDockHost) {
 	const hp = this.hoverParent;
 	const pop = hp && hp.hoverPopover;
 	if (!pop) return;
 	const pe = pop.embed;
-	if (pe && pe.editMode && typeof pe.showPreview === 'function') {
+	if (pe && pe.editMode) {
 		try {
 			pe.showPreview(true);   // true = 强制存盘
 		} catch {
@@ -196,7 +204,7 @@ dismissHoverPreview(this: any) {
  * 表现为「预览点进去之后就再也不消失，挡在那儿影响别的操作」。
  * 所以只要判定「用户不在用它了」就必须撤。
  */
-unpinHoverPreview(this: any) {
+unpinHoverPreview(this: NavDockHost) {
 	const hp = this.hoverParent;
 	const pop = hp && hp.hoverPopover;
 	if (pop && typeof pop.setIsFocused === 'function') {
@@ -209,7 +217,7 @@ unpinHoverPreview(this: any) {
 },
 
 /** ESC 自己处理掉，别让 Obsidian 的全局键位再关一层 */
-swallowEscape(this: any, evt) {
+swallowEscape(this: NavDockHost, evt: Event) {
 	try {
 		evt.preventDefault();
 		evt.stopPropagation();
@@ -231,7 +239,7 @@ swallowEscape(this: any, evt) {
  * 而宽限期必须按「最近一次在用」算、不能按「预览还活着」算 —— 否则
  * 被钉住的预览会一直刷新时钟，宽限永远成立，照样永不收。
  */
-isStillInUse(this: any) {
+isStillInUse(this: NavDockHost): boolean {
 	if (this.isPointerInside()) {
 		this.popoverSeenAt = Date.now();
 		return true;
@@ -255,13 +263,15 @@ isStillInUse(this: any) {
  * 尺寸一变就可能触发 mouseout，Obsidian 那边判定「鼠标离开」→ 收掉预览。
  * 此时鼠标其实还停在原地，用坐标判断就不会误关整扇窗。
  */
-isPointerInside(this: any) {
+isPointerInside(this: NavDockHost): boolean {
 	const p = this.lastPointer;
-	if (p.x === null || p.y === null) return false;
+	const x = p.x;
+	const y = p.y;
+	if (x === null || y === null) return false;
 
 	let el: Element | null = null;
 	try {
-		el = document.elementFromPoint(p.x, p.y);
+		el = document.elementFromPoint(x, y);
 	} catch {
 		return false;
 	}
@@ -276,10 +286,12 @@ isPointerInside(this: any) {
 },
 
 /** 延迟收起；进入图标或浮层时会被 cancelClose 撤销 */
-scheduleClose(this: any) {
+scheduleClose(this: NavDockHost) {
 	if (this.resizing || this.pinned) return;
 	// 正在编辑：鼠标离开也不收，否则编辑到一半浮层消失
 	if (this.isEditing()) return;
+	// 搜索框聚焦：正在打字/看命中，鼠标移开先别收，失焦时再恢复计时
+	if (this.searchFocused) return;
 	// 点击模式不自动收：开与关都由用户决定
 	if (this.settings.trigger !== 'hover') return;
 	this.cancelClose();
@@ -303,7 +315,7 @@ scheduleClose(this: any) {
 	}, CLOSE_DELAY);
 },
 
-cancelClose(this: any) {
+cancelClose(this: NavDockHost) {
 	if (this.closeTimer) {
 		window.clearTimeout(this.closeTimer);
 		this.closeTimer = null;

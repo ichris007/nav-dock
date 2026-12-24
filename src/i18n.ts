@@ -46,6 +46,8 @@ export interface Strings {
 	btnReset: string;
 	setShowHeader: string;
 	setShowHeaderDesc: string;
+	setShowSearch: string;
+	setShowSearchDesc: string;
 	setLinkMode: string;
 	setLinkModeDesc: string;
 	optNewTab: string;
@@ -60,6 +62,14 @@ export interface Strings {
 	resizeHandle: string;
 	triggerHover: string;
 	triggerClick: string;
+	// ---- 浮层内文档搜索栏 ----
+	searchPlaceholder: string;
+	searchPrev: string;
+	searchNext: string;
+	searchClear: string;
+	searchCount: (current: number, total: number) => string;
+	searchNoMatch: string;
+	searchEditHint: string;
 	// ---- 通知 ----
 	noticeNoActiveFile: string;
 	noticeNoNote: string;
@@ -106,6 +116,8 @@ const ZH: Strings = {
 	btnReset: '重置',
 	setShowHeader: '显示标题栏',
 	setShowHeaderDesc: '浮层顶部显示文件名和「在标签页打开」按钮。关掉后只剩正文。',
+	setShowSearch: '显示文档搜索栏',
+	setShowSearchDesc: '浮层顶部加一行搜索框，可搜索当前导航文档中的内容并高亮、逐个跳转。编辑状态下自动暂停。',
 	setLinkMode: '双链打开位置',
 	setLinkModeDesc: '点浮层里的 [[双链]] 时，是在新标签页打开，还是替换当前激活的标签页。按住 Ctrl/Cmd 点击始终在新标签页打开。',
 	optNewTab: '新标签页打开',
@@ -120,6 +132,13 @@ const ZH: Strings = {
 	resizeHandle: '拖拽调整大小',
 	triggerHover: '当前：悬停打开。点击改为点击打开',
 	triggerClick: '当前：点击打开。点击改为悬停打开',
+	searchPlaceholder: '搜索本文档内容…',
+	searchPrev: '上一个匹配',
+	searchNext: '下一个匹配',
+	searchClear: '清空搜索',
+	searchCount: (current, total) => `${current} / ${total}`,
+	searchNoMatch: '无匹配',
+	searchEditHint: '编辑状态下暂不搜索',
 	noticeNoActiveFile: '当前没有打开的笔记',
 	noticeNoNote: 'Nav Dock：找不到导航文档，请检查插件设置里的路径',
 	warnNoFile: (path) => `Nav Dock：找不到文档「${path}」`,
@@ -162,6 +181,8 @@ const EN: Strings = {
 	btnReset: 'Reset',
 	setShowHeader: 'Show header',
 	setShowHeaderDesc: 'Show the file name and the "Open in tab" button on top. Off leaves only the content.',
+	setShowSearch: 'Show in-note search bar',
+	setShowSearchDesc: 'Add a search row at the top of the panel to find text in the navigation note, with highlights and next/previous navigation. Paused while editing.',
 	setLinkMode: 'Link open mode',
 	setLinkModeDesc: 'Whether clicking a [[link]] in the panel opens a new tab or replaces the active tab. Ctrl/Cmd-click always opens a new tab.',
 	optNewTab: 'New tab',
@@ -175,6 +196,13 @@ const EN: Strings = {
 	resizeHandle: 'Drag to resize',
 	triggerHover: 'Now: hover to open. Click to switch to click.',
 	triggerClick: 'Now: click to open. Click to switch to hover.',
+	searchPlaceholder: 'Search in this note…',
+	searchPrev: 'Previous match',
+	searchNext: 'Next match',
+	searchClear: 'Clear search',
+	searchCount: (current, total) => `${current} / ${total}`,
+	searchNoMatch: 'No matches',
+	searchEditHint: 'Search paused while editing',
 	noticeNoActiveFile: 'No note is currently open',
 	noticeNoNote: 'Nav Dock: navigation note not found. Check the path in plugin settings.',
 	warnNoFile: (path) => `Nav Dock: document "${path}" not found`,
@@ -196,9 +224,12 @@ export const STRINGS: Record<Lang, Strings> = { zh: ZH, en: EN };
  * Obsidian 1.14 仍捆绑 moment，但没承诺过全局暴露，所以层层兜底：
  * moment → navigator.language → 'en'。
  */
+/** Obsidian 全局暴露的 moment 只有 locale() 被我们用到（不在 d.ts 里） */
+type MomentGlobal = { locale?: () => string };
+
 export function detectLang(): Lang {
 	try {
-		const m = (window as any).moment;
+		const m = (window as Window & { moment?: MomentGlobal }).moment;
 		const loc = m && typeof m.locale === 'function' ? String(m.locale() || '') : '';
 		if (loc) return loc.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	} catch {
